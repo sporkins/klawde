@@ -424,6 +424,43 @@ def test_reset_needs_approval_noop_on_unknown_session(db: Path) -> None:
     assert repo.reset_needs_approval("does-not-exist") is False
 
 
+def _insert_iterm2_meta(db: Path, sid: str, iterm2_session_id: str) -> None:
+    conn = sqlite3.connect(db)
+    ts = "2026-04-20T10:00:00.000Z"
+    conn.execute(
+        "INSERT INTO session_metadata(session_id, namespace, key, value, updated_at) "
+        "VALUES(?, 'iterm2', 'session_id', ?, ?)",
+        (sid, iterm2_session_id, ts),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_session_without_terminal_metadata_has_none_iterm2_session_id(db: Path) -> None:
+    _insert_session(db, "aaaa2222-0000-0000-0000-000000000001")
+    s = SessionRepo(db).list_sessions()[0]
+    assert s.iterm2_session_id is None
+
+
+def test_session_with_iterm2_metadata_populates_iterm2_session_id(db: Path) -> None:
+    sid = "aaaa2222-0000-0000-0000-000000000002"
+    _insert_session(db, sid)
+    _insert_iterm2_meta(db, sid, "w0t0p0:ABCD1234-0000-0000-0000-000000000000")
+    s = SessionRepo(db).list_sessions()[0]
+    assert s.iterm2_session_id == "w0t0p0:ABCD1234-0000-0000-0000-000000000000"
+
+
+def test_kitty_and_iterm2_metadata_are_independent(db: Path) -> None:
+    # A session can have both — each namespace produces its own column.
+    sid = "aaaa2222-0000-0000-0000-000000000003"
+    _insert_session(db, sid)
+    _insert_kitty_meta(db, sid, window_id=7)
+    _insert_iterm2_meta(db, sid, "w0t1p0:EFGH5678-0000-0000-0000-000000000000")
+    s = SessionRepo(db).list_sessions()[0]
+    assert s.kitty_window_id == 7
+    assert s.iterm2_session_id == "w0t1p0:EFGH5678-0000-0000-0000-000000000000"
+
+
 def test_env_var_overrides_default_path(tmp_path: Path, monkeypatch) -> None:
     # KLAWDE_DB points SessionRepo at the seed DB when no explicit path passed.
     db_path = tmp_path / "env.db"

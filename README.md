@@ -95,6 +95,8 @@ Add the following to `~/.claude/settings.json` (merge with existing `hooks` if p
 
 Replace `/home/YOU` with your home path.
 
+> **iTerm2 users:** swap `kitty_start.sh` for `iterm2_start.sh` (or use both — each is a no-op outside its terminal). Keep it async, after the blocking `session_start.sh`.
+
 Two hooks are **blocking** (no `async`):
 - `session_start.sh` — must finish before `kitty_start.sh` appends to `session_metadata`, so the `sessions` FK row is already in place.
 - `session_end.sh` — must finish before the Claude Code process exits. On a fast `/exit`, an async hook can be killed before it writes `stopped_at`, leaving the session stuck as `running` in klawde until pruned.
@@ -132,6 +134,23 @@ map ctrl+space>c launch --type=background /path/to/klawde/tui/kitty/focus-klawde
 
 > **Note:** `launch --type=background` drops `KITTY_LISTEN_ON`, so `focus-klawde.sh` reads the
 > socket path from `klawde.window` rather than the environment.
+
+#### iTerm2
+
+klawde also writes its iTerm2 session ID to `${XDG_RUNTIME_DIR:-/tmp}/klawde-iterm2.window`. Setup:
+
+1. **Enable iTerm2's Python API**: Settings → General → Magic → "Enable Python API". First run prompts to install iTerm2's bundled Python runtime.
+2. **Install the focus script** so it appears in iTerm2's Scripts menu (do not use `AutoLaunch/`):
+
+   ```bash
+   cp tui/iterm2/focus_klawde.py "$HOME/Library/Application Support/iTerm2/Scripts/"
+   ```
+
+3. **Bind a hotkey**: Settings → Keys → Key Bindings → `+`
+   - Keyboard Shortcut: your combo (e.g. `⌃K`)
+   - Action: **Select Menu Item…** → Scripts → `focus_klawde.py` (the run entry, not `Reveal focus_klawde.py`)
+
+The hotkey is iTerm2-scoped — it fires only while iTerm2 is focused. For a system-wide binding (any app), use Shortcuts.app, Karabiner-Elements, Hammerspoon, Raycast, etc., and have them shell out to the script directly.
 
 ## Running
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -157,6 +158,16 @@ def _fmt_branch(branch: str | None, width: int = 30) -> str:
     if len(branch) <= width:
         return branch.ljust(width)
     return ("…" + branch[-(width - 1) :]).ljust(width)
+
+
+def _fmt_term_id(kitty_window_id: int | None, iterm2_session_id: str | None) -> str:
+    if kitty_window_id is not None:
+        return str(kitty_window_id).rjust(4)
+    if iterm2_session_id is not None:
+        colon = iterm2_session_id.find(":")
+        uid = iterm2_session_id[colon + 1:] if colon >= 0 else iterm2_session_id
+        return uid[:8] or EMPTY
+    return EMPTY
 
 
 _MAX_BODY_LINES = 30
@@ -387,7 +398,7 @@ class SessionApp(App):
     def on_mount(self) -> None:
         self.title = "klawde"
         sessions = self.query_one("#sessions", DataTable)
-        for label in ("", "Ctx", "Location", "Time", "Model", "Kitty"):
+        for label in ("", "Session", "Ctx", "Location", "Time", "Model", "Term"):
             sessions.add_column(Text(label, justify="center"))
         sessions.focus()
         self._tick()
@@ -418,7 +429,7 @@ class SessionApp(App):
         table.clear()
 
         for s in self.sessions:
-            kitty_id = str(s.kitty_window_id) if s.kitty_window_id is not None else EMPTY
+            term_id = _fmt_term_id(s.kitty_window_id, s.iterm2_session_id)
             ctx_top: Text | str = (
                 _ctx_bar(s.context_percent)
                 if s.context_percent is not None
@@ -442,14 +453,20 @@ class SessionApp(App):
                 f"🤖 {model_str.rjust(12)}\n"
                 f"🪪 {s.session_id[:8].rjust(12)}"
             )
-            kitty_cell = Text(f"{kitty_id.rjust(4)}\n{' ' * 4}")
+            term_cell = Text(f"{term_id.rjust(8)}\n{' ' * 8}")
+            session_cell = (
+                Text(f"📛 {s.session_name[:12]}")
+                if s.session_name
+                else Text(f"🪪 {s.session_id[:8]}")
+            )
             table.add_row(
                 _status_icon(s.status),
+                session_cell,
                 ctx_cell,
                 location,
                 time_cell,
                 model_cell,
-                kitty_cell,
+                term_cell,
                 height=2,
                 key=s.session_id,
             )
@@ -486,17 +503,19 @@ class SessionApp(App):
         return next((s for s in self.sessions if s.session_id == key), None)
 
     def _focus_session(self, session: Session) -> None:
-        if session.kitty_window_id is None:
-            self.notify("no kitty window id for this session", severity="warning")
-            return
-        listen_on = os.environ.get("KITTY_LISTEN_ON", "").strip()
-        if not listen_on:
-            self.notify(
-                "KITTY_LISTEN_ON unset — restart kitty to enable remote control",
-                severity="error",
-            )
-            return
-        self._focus_kitty_window(listen_on, session.kitty_window_id)
+        if session.kitty_window_id is not None:
+            listen_on = os.environ.get("KITTY_LISTEN_ON", "").strip()
+            if not listen_on:
+                self.notify(
+                    "KITTY_LISTEN_ON unset — restart kitty to enable remote control",
+                    severity="error",
+                )
+                return
+            self._focus_kitty_window(listen_on, session.kitty_window_id)
+        elif session.iterm2_session_id is not None:
+            self._focus_iterm2_window(session.iterm2_session_id)
+        else:
+            self.notify("no terminal id for this session", severity="warning")
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id != "sessions":
@@ -574,9 +593,48 @@ class SessionApp(App):
                 await proc.wait()
 
 
+    @work(exclusive=True, group="focus-iterm2")
+    async def _focus_iterm2_window(self, session_id: str) -> None:
+        cmd = [sys.executable, "-m", "klawde.iterm2_focus", session_id]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            self.notify("python interpreter not found", severity="error")
+            return
+        try:
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3)
+            except TimeoutError:
+                self.notify("iterm2 focus timed out", severity="error")
+                return
+            if proc.returncode != 0:
+                msg = (
+                    stderr.decode(errors="replace")
+                    or stdout.decode(errors="replace")
+                    or "iterm2 focus failed"
+                ).strip()
+                self.notify(msg[:200], severity="error")
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
+
 def _state_file() -> Path:
     base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
     return Path(base) / "klawde.window"
+
+
+def _iterm2_state_file() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return Path(base) / "klawde-iterm2.window"
 
 
 def _prune_async() -> None:
@@ -602,10 +660,16 @@ def _prune_async() -> None:
 def main() -> None:
     _prune_async()
     sf = _state_file()
+    sf_iterm2 = _iterm2_state_file()
     try:
         sf.unlink()
     except (FileNotFoundError, OSError):
         pass
+    try:
+        sf_iterm2.unlink()
+    except (FileNotFoundError, OSError):
+        pass
+
     wid = os.environ.get("KITTY_WINDOW_ID")
     listen = os.environ.get("KITTY_LISTEN_ON", "")
     if wid:
@@ -615,11 +679,25 @@ def main() -> None:
             tmp.replace(sf)
         except OSError:
             pass
+
+    iterm2_sid = os.environ.get("ITERM_SESSION_ID", "")
+    if iterm2_sid:
+        tmp2 = sf_iterm2.with_suffix(sf_iterm2.suffix + ".tmp")
+        try:
+            tmp2.write_text(f"{iterm2_sid}\n")
+            tmp2.replace(sf_iterm2)
+        except OSError:
+            pass
+
     try:
         SessionApp().run()
     finally:
         try:
             sf.unlink()
+        except (FileNotFoundError, OSError):
+            pass
+        try:
+            sf_iterm2.unlink()
         except (FileNotFoundError, OSError):
             pass
 

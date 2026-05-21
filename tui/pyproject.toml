@@ -20,6 +20,7 @@ dev = [
     "ruff>=0.9",
     "mypy>=1.0",
 ]
+iterm2 = ["iterm2"]
 
 [project.scripts]
 klawde = "klawde.__main__:main"
@@ -64,6 +65,10 @@ warn_return_any = true
 warn_unused_configs = true
 warn_unused_ignores = true
 disable_error_code = ["no-any-return"]
+
+[[tool.mypy.overrides]]
+module = ["klawde.iterm2_focus"]
+ignore_errors = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/klawde"]

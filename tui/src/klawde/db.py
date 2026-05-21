@@ -21,6 +21,8 @@ class Session:
     context_percent: int | None
     started_at: datetime
     kitty_window_id: int | None
+    iterm2_session_id: str | None
+    session_name: str | None
     total_cost_usd: float | None
     updated_at: datetime
     transcript_path: str | None
@@ -49,10 +51,12 @@ SELECT
   s.transcript_path,
   s.git_branch,
   s.git_worktree,
-  MAX(CASE WHEN m.key = 'window_id' THEN m.value END) AS kitty_window_id
+  s.session_name,
+  MAX(CASE WHEN m.namespace = 'kitty'  AND m.key = 'window_id'   THEN m.value END) AS kitty_window_id,
+  MAX(CASE WHEN m.namespace = 'iterm2' AND m.key = 'session_id'  THEN m.value END) AS iterm2_session_id
 FROM sessions s
 LEFT JOIN session_metadata m
-  ON s.session_id = m.session_id AND m.namespace = 'kitty'
+  ON s.session_id = m.session_id AND m.namespace IN ('kitty', 'iterm2')
 WHERE s.status IN ('running', 'needs_approval')
   AND s.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-4 hours')
 GROUP BY s.session_id
@@ -118,6 +122,8 @@ def _row_to_session(r: sqlite3.Row) -> Session:
         context_percent=r["context_percent"],
         started_at=_parse_ts(r["started_at"]),
         kitty_window_id=kitty,
+        iterm2_session_id=r["iterm2_session_id"],
+        session_name=r["session_name"] or None,
         total_cost_usd=r["total_cost_usd"],
         updated_at=_parse_ts(r["updated_at"]),
         transcript_path=r["transcript_path"],
