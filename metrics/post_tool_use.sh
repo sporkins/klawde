@@ -9,6 +9,7 @@ SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 [ -z "$SID" ] && exit 0
 
 FLAG="$(approval_flag_path "$SID")"
+
 # Fast path: no approval pending → exit without sqlite3 fork.
 [ ! -e "$FLAG" ] && exit 0
 
@@ -26,8 +27,7 @@ SELECT $SID_Q, 'working', 'hook', $TS_Q
 WHERE changes() > 0;
 COMMIT;" | db
 
-# Clear flag regardless of UPDATE outcome — if row was already 'running' we
-# still want the flag gone so future tool calls stay on the fast path.
+# Clear approval flag.
 rm -f "$FLAG" 2>/dev/null
 
 exit 0

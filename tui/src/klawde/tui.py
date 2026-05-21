@@ -157,7 +157,7 @@ def _fmt_branch(branch: str | None, width: int = 30) -> str:
         return EMPTY.ljust(width)
     if len(branch) <= width:
         return branch.ljust(width)
-    return ("…" + branch[-(width - 1) :]).ljust(width)
+    return (branch[: width - 1] + "…").ljust(width)
 
 
 def _fmt_term_id(kitty_window_id: int | None, iterm2_session_id: str | None) -> str:
@@ -365,7 +365,7 @@ class PendingPromptScreen(ModalScreen["Session | None"]):
 class SessionApp(App):
     ENABLE_COMMAND_PALETTE = False
     CSS = """
-    DataTable#sessions { height: 1fr; }
+    DataTable#sessions { height: 1fr; width: 1fr; }
     HeaderTitle { content-align: left middle; padding-left: 1; }
     HeaderIcon { display: none; }
     """
@@ -397,10 +397,7 @@ class SessionApp(App):
 
     def on_mount(self) -> None:
         self.title = "klawde"
-        sessions = self.query_one("#sessions", DataTable)
-        for label in ("", "Session", "Ctx", "Location", "Time", "Model", "Term"):
-            sessions.add_column(Text(label, justify="center"))
-        sessions.focus()
+        self.query_one("#sessions", DataTable).focus()
         self._tick()
         self.set_interval(1.0, self._tick)
 
@@ -426,7 +423,26 @@ class SessionApp(App):
             except Exception:
                 cursor_row_key = None
 
-        table.clear()
+        # Clear columns too so widths recompute on resize.
+        table.clear(columns=True)
+        for label in ("", "Session", "Ctx", "Location", "Time", "Model", "Term"):
+            table.add_column(Text(label, justify="center"))
+
+        # Width allocation: Session sizes to its actual content (longest
+        # visible name, capped). Location takes whatever's left after the
+        # other roughly-fixed columns + Session, but its cells shrink to
+        # actual content rather than padding to a fixed width — so when
+        # cwds are short, the empty space flows to Session via its larger
+        # cap rather than sitting unused in Location.
+        FIXED_W = 60
+        SESSION_MAX = 40
+        session_w = len("Session") + 2
+        for s in self.sessions:
+            name_len = len(s.session_name) if s.session_name else 8
+            session_w = max(session_w, name_len + 3)  # 3 = emoji + space
+        session_w = min(session_w, SESSION_MAX)
+        loc_max = max(15, self.size.width - FIXED_W - session_w)
+        name_w = max(1, session_w - 3)
 
         for s in self.sessions:
             term_id = _fmt_term_id(s.kitty_window_id, s.iterm2_session_id)
@@ -437,13 +453,14 @@ class SessionApp(App):
             )
             cost_str = _fmt_cost(s.total_cost_usd).strip() or EMPTY
             ctx_cell = Text.assemble(ctx_top, "\n", f"💰 {cost_str.rjust(6)}")
-            if s.model:
-                model_str = s.model.removeprefix("claude-")
-                model_str = re.sub(r"-\d{8}", "", model_str)
+            model_str = self._fmt_model(s.model)
+            cwd_str = _fmt_cwd(s.cwd, width=loc_max).rstrip()
+            cwd_line = f"📁 {cwd_str}"
+            if s.git_branch:
+                branch_str = _fmt_branch(s.git_branch, width=loc_max).rstrip()
+                branch_line = f"🌿 {branch_str}"
             else:
-                model_str = EMPTY
-            cwd_line = f"📁 {_fmt_cwd(s.cwd)}"
-            branch_line = f"🌿 {_fmt_branch(s.git_branch)}" if s.git_branch else " " * 33
+                branch_line = ""
             location = Text(f"{cwd_line}\n{branch_line}")
             time_cell = Text(
                 f"⏱️ {_fmt_duration(s.started_at).rjust(6)}\n"
@@ -454,11 +471,13 @@ class SessionApp(App):
                 f"🪪 {s.session_id[:8].rjust(12)}"
             )
             term_cell = Text(f"{term_id.rjust(8)}\n{' ' * 8}")
-            session_cell = (
-                Text(f"📛 {s.session_name[:12]}")
-                if s.session_name
-                else Text(f"🪪 {s.session_id[:8]}")
-            )
+            if s.session_name:
+                name = s.session_name
+                if len(name) > name_w:
+                    name = name[: max(1, name_w - 1)] + "…"
+                session_cell = Text(f"📛 {name}")
+            else:
+                session_cell = Text(f"🪪 {s.session_id[:8]}")
             table.add_row(
                 _status_icon(s.status),
                 session_cell,
@@ -477,6 +496,16 @@ class SessionApp(App):
                 table.move_cursor(row=row_index)
             except Exception:
                 pass
+
+    @staticmethod
+    def _fmt_model(model: str | None) -> str:
+        if not model:
+            return EMPTY
+        s = model.removeprefix("claude-")
+        return re.sub(r"-\d{8}", "", s)
+
+    def on_resize(self) -> None:
+        self._render_table()
 
     def action_cursor_up(self) -> None:
         table = self.query_one("#sessions", DataTable)
